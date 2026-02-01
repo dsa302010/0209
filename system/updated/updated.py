@@ -239,16 +239,13 @@ class Updater:
 
   @property
   def target_branch(self) -> str:
-    target = "dpcn"
-    
-    # 修改邏輯：
-    # 如果已經確認連上網 (has_internet為真)，但遠端分支列表(branches)裡找不到 dpcn
-    # 這代表 dpcn 被刪除或無法存取。
-    # 此時回傳當前本地分支，系統會判定「已是最新」，從而停止更新動作。
-    if self.has_internet and target not in self.branches:
-      return self.get_branch(BASEDIR)
-    
-    return target
+    b: str | None = self.params.get("UpdaterTargetBranch")
+    if b is None:
+      b = self.get_branch(BASEDIR)
+    b = {
+      ("tizi", "release3"): "release-tizi",
+    }.get((HARDWARE.get_device_type(), b), b)
+    return b
 
   @property
   def update_ready(self) -> bool:
@@ -347,8 +344,7 @@ class Updater:
   def check_for_update(self) -> None:
     cloudlog.info("checking for updates")
 
-    # 注意：這裡的 excluded_branches 已經不再重要，因為下面的邏輯改為只允許 dpcn
-    # excluded_branches = ('release2', 'release2-staging')
+    excluded_branches = ('release2', 'release2-staging')
 
     try:
       run(["git", "ls-remote", "origin", "HEAD"], OVERLAY_MERGED)
@@ -363,12 +359,21 @@ class Updater:
     for line in output.split('\n'):
       ls_remotes_re = r'(?P<commit_sha>\b[0-9a-f]{5,40}\b)(\s+)(refs\/heads\/)(?P<branch_name>.*$)'
       x = re.fullmatch(ls_remotes_re, line.strip())
+      # if x is not None and x.group('branch_name') not in excluded_branches:
+      #   self.branches[x.group('branch_name')] = x.group('commit_sha')
 
-      # 關鍵修改：嚴格過濾
-      # 只有當分支名稱完全等於 'dpcn' 時，才將其加入 branches 列表
-      # 這會導致 UpdaterAvailableBranches 只顯示 dpcn，徹底遮蔽其他分支
-      if x is not None and x.group('branch_name') == "dpcn":
-        self.branches[x.group('branch_name')] = x.group('commit_sha')
+      # dp logic
+      if x is not None:
+        name = x.group('branch_name')
+
+        # Check for version X.Y.Z at the start (ignores trailing suffixes like -pre-build)
+        m = re.match(r'^(\d+)\.(\d+)\.(\d+)', name)
+
+        # Logic:
+        # 1. Allow exactly 'pre-build' or 'testing'
+        # 2. OR Allow if it parses as a version AND that version is >= 0.9.8
+        if name in ('testing', 'pre-build') or (m and tuple(map(int, m.groups())) >= (0, 9, 8)):
+          self.branches[name] = x.group('commit_sha')
 
     cur_branch = self.get_branch(OVERLAY_MERGED)
     cur_commit = self.get_commit_hash(OVERLAY_MERGED)
